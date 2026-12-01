@@ -34,7 +34,7 @@ case "$VER" in
 esac
 
 say "1. checksums"
-(cd "$D" && grep -E "_${WANT}${SUFFIX}_armhf\.deb\$" SHA256SUMS | sha256sum -c -) || die "checksum mismatch"
+(cd "$D" && grep -F "_${WANT}${SUFFIX}_armhf.deb" SHA256SUMS | sha256sum -c -) || die "checksum mismatch"
 trap umnt EXIT
 mount -t proc proc "$T/proc" && mount --bind /sys "$T/sys" && mount --bind /dev "$T/dev" \
     && mount --bind /dev/pts "$T/dev/pts" || die "mounting failed"

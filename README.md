@@ -122,6 +122,20 @@ ssh root@<PRINTER_IP> "chroot /server/tmp bash /home/gem/infimech/firmware/fw_up
 
 If a flash fails, the STM32 stays in its bootloader (safe), and running the script again fixes it.
 
+## 9. USB camera (optional)
+
+[`steps/extras/camera.sh`](steps/extras/camera.sh) sets up a UVC camera in the mainboard's USB-A port for Fluidd and timelapse, after step 5. Tested with a Logitech C270 on Wi-Fi and with a USB camera on an S1 over Ethernet.
+- µStreamer (Debian 12 package) on `127.0.0.1:8080`, behind nginx's `/webcam/`. Fluidd camera type `mjpegstreamer`.
+- The camera's own MJPEG frames are passed on, so the printer doesn't encode anything. Pick a camera that offers MJPEG.
+- Two profiles, chosen when the camera starts: on Wi-Fi 640x480 at 10 fps, on Ethernet the largest size at 15 fps. The printer's Wi-Fi driver is the expensive part: with one viewer on Wi-Fi, 1280x720 at 15 fps (about 9 Mbit/s) added about 29 % CPU load; 640x480 at 10 fps (about 3 Mbit/s) adds about 2 %.
+- Settings live in `printer_data/config/camera.conf` (Fluidd → Configuration): sizes, frame rates, and camera controls such as 50/60 Hz mains and a fixed exposure (`CTRLS`). Restart `camera` in Fluidd's services menu after a change.
+- Each mode is a single `ssh` line (see the top of the script): `check` (changes nothing), `apply`, `status`, `set`, `size`, `profile`, `load` (measures CPU with the camera on and off) and `undo`.
+```
+rem PC, cmd, in the folder with camera.sh
+ssh root@<PRINTER_IP> "chroot /server/tmp bash -s" < camera.sh > camera_check.txt 2>&1
+ssh root@<PRINTER_IP> "chroot /server/tmp bash -s -- apply" < camera.sh > camera.txt 2>&1
+```
+
 ---
 
 ## Known quirks
@@ -142,6 +156,8 @@ If a flash fails, the STM32 stays in its bootloader (safe), and running the scri
   - `glibc_tx_edit.py`, `pc_glibc.sh`: build the glibc yourself
   - `supervisorctl`: service control for Moonraker
   - `boot/`: `run.sh`, the restart loop, start scripts, the HelixScreen launcher (steps 4, 6, 7)
+- `steps/extras/`: `netblock.sh` (step 2, the printer-side block), `camera.sh` (section 9)
+- `tools/`: `tx_survey.sh` and `tx_followup.sh`, read-only reports for the Feedback section below
 - `steps/`: **scripts for steps 3–7**, one per step, each with a `--check` mode and a way back. Start with [`steps/README.md`](steps/README.md). They're consolidated from the step-by-step packages that ran on my printer, and so far tested in simulation only. Testers wanted.
 
 License: GPLv3 (see `LICENSE`). The STM32 firmware is built from unmodified Klipper. The glibc packages are LGPL: their source is Debian's, plus `scripts/glibc_tx_edit.py`.
@@ -149,6 +165,7 @@ License: GPLv3 (see `LICENSE`). The STM32 firmware is built from unmodified Klip
 ## Feedback wanted (please open an Issue)
 - Do you have a TX V2, or a Flying Bear S1 (reportedly the same hardware)? Which stock firmware version (stock screen firmware, and the `#OCTO-…` marker in the vendor config)?
 - **Please run [`tools/tx_survey.sh`](tools/tx_survey.sh)** and attach its output to an Issue. It's read-only, takes about a minute, and masks IP and MAC addresses, the MCU chip ID and serial numbers. It shows whether your printer runs the same Tina, kernel and boot chain as the author's, which decides whether a prebuilt Debian 12 image and a one-step installer can work for everyone. Run it in cmd: `ssh root@<PRINTER_IP> "sh -s" < tx_survey.sh > tx_survey.txt 2>&1`
+- If asked in your Issue, also run [`tools/tx_followup.sh`](tools/tx_followup.sh) (read-only; kernel calls, kernel modules, vendor boot scripts, the vendor config with IDs masked): `ssh root@<PRINTER_IP> "sh -s" < tx_followup.sh > tx_followup.txt 2>&1`
 - Does your kernel also report `4.9.191`?
 - Did a step script stop you, or do something you didn't expect? Please attach its `--check` output, or for step 3, `step3-config.diff`.
 - Did you do only part of it (for example Klipper and HelixScreen, without Debian 12)? Did that work?

@@ -27,7 +27,7 @@ HOOK='[ -f /server/tmp/home/gem/infimech/netblock/netblock_boot.sh ] && sh /serv
 IPT="chroot $L /usr/sbin/iptables-legacy -w"
 # addresses known on 2026-11-27 (update.octopusworks.com = the log server)
 SEEDS="120.77.245.96 119.23.245.194"
-say() { echo; echo "$(date +%H:%M:%S) === $*"; }
+say() { echo; echo "$(date -u +%H:%M:%SZ) === $*"; }   # UTC: Tina's clock is China time
 note() { echo "  $*"; }
 die() { echo "ERROR: $*"; exit 1; }
 case "$MODE" in check|apply|status|undo) ;; *) die "use: check, apply, status or undo" ;; esac
@@ -55,7 +55,7 @@ PIDF=/run/netblock.pid
 CHAIN=VENDOR_BLOCK
 MAXIPS=64
 
-log() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$LOG"; }
+log() { echo "$(date -u '+%Y-%m-%d %H:%M:%SZ') $*" >> "$LOG"; }
 
 is_public() {
     echo "$1" | awk -F. 'NF==4 { for (i = 1; i <= 4; i++) if ($i !~ /^[0-9]+$/ || $i > 255) exit 1; exit 0 } { exit 1 }' || return 1

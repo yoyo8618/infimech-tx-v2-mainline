@@ -16,6 +16,13 @@
 # them (link_user_config, before every start), and a running HelixScreen is
 # restarted once the new release is fully unpacked (watch_update).
 # Installed by /home/gem/infimech/screen_install.sh
+# Version 4: reads /proc without starting a program per process (the scans
+# took 10-20 s at power-on while the stock screen stayed on the display),
+# clears the display after stopping the stock screen, and logs the time
+# since power-on with every line ("[up 37.2 s]").
+# Version 5: at power-on, deletes HelixScreen's start-time file left by an
+# earlier power-on (clear_crash_marker), so it no longer starts in its
+# crash-loop safe mode after a few power-offs.
 G=${G:-/home/gem}
 APP=${APP:-$G/helixscreen}
 CONF=${CONF:-$G/infimech/screen.conf}
@@ -35,14 +42,29 @@ PDH=${PDH:-$G/printer_data/config/helixscreen}   # user files (editable in Fluid
 USER_FILES="settings.json helixscreen.env .disabled_services tool_spools.json crash_history.json user_filaments.json"
 USER_DIRS="custom_images themes printer_database.d"
 UPDATE_POLL=${UPDATE_POLL:-10}      # seconds between update checks
+FB=${FB:-/dev/fb0}                  # display memory, cleared after the stock screen stops
+CLEAR_FB=${CLEAR_FB:-1}             # 0 = leave the stock screen's last picture
+CRASH_MARKER=${CRASH_MARKER:-$APP/config/.crash_restart_count}   # HelixScreen v1.1.x
 
-log() { echo "$(date '+%F %T') $*" >> "$LOG"; }
+log() {
+    local up
+    read -r up _ < /proc/uptime 2>/dev/null
+    echo "$(date '+%F %T') [up ${up%?} s] $*" >> "$LOG"
+}
+
+# first line of a file, without starting a program (empty if unreadable)
+first_line() {   # <file> <variable>
+    local _l=""
+    { read -r _l < "$1"; } 2>/dev/null
+    printf -v "$2" '%s' "$_l"
+}
 
 # processes named FdmPrinter (Tina's /proc is shared with the chroot)
 stock_pids() {
-    local p
+    local p c
     for p in /proc/[0-9]*; do
-        [ "$(cat "$p/comm" 2>/dev/null)" = FdmPrinter ] && echo "${p#/proc/}"
+        first_line "$p/comm" c
+        [ "$c" = FdmPrinter ] && echo "${p#/proc/}"
     done
 }
 
@@ -77,21 +99,49 @@ stop_splash() {
     return 0
 }
 
+# the stock screen's last picture stays on the display until HelixScreen
+# draws; fill the display memory with black instead (stops at its end)
+clear_display() {
+    [ "$CLEAR_FB" = 1 ] && [ -c "$FB" ] && [ -w "$FB" ] || return 0
+    dd if=/dev/zero of="$FB" bs=65536 count=64 2>/dev/null   # 4 MB at most
+    log "display cleared"
+    return 0
+}
+
+# HelixScreen (v1.1.x) writes its start time to config/.crash_restart_count
+# at every start and deletes the file on a clean exit; 3 start times within
+# 120 s count as a crash loop, and that start runs in safe mode (no plugins,
+# default home layout). At power-on the clock reads 1970 until ntpd sets it,
+# and a power-off is not a clean exit, so the start times of earlier
+# power-ons look recent. At power-on the file can only be from an earlier
+# power-on: delete it. Restarts during one power-on keep HelixScreen's check.
+clear_crash_marker() {
+    local n=0 t
+    [ -e "$CRASH_MARKER" ] || return 0
+    while read -r t; do n=$((n + 1)); done 2>/dev/null < "$CRASH_MARKER"
+    rm -f "$CRASH_MARKER" &&
+        log "boot: deleted HelixScreen's start times from earlier power-ons ($n in $CRASH_MARKER)"
+    return 0
+}
+
 # HelixScreen's processes: by name (cut to 15 characters: helix-screen-fb up
 # to v1.0.x, helix-screen from v1.1.0), plus any process that holds its lock
 # file $APP/config/.helix-screen.lock (a copy HelixScreen relaunched itself)
+# Version 4: open files are compared with the lock file by -ef (a file
+# test inside bash) instead of starting readlink for every open file.
 helix_pids() {
-    local p c f
+    local p c f lock
+    for lock in "$APP/config/.helix-screen.lock" "$APP/config/helix-screen.lock" ""; do
+        [ -n "$lock" ] && [ -e "$lock" ] && break
+    done
     for p in /proc/[0-9]*; do
-        c=$(cat "$p/comm" 2>/dev/null)
-        if [ "$c" = helix-screen-fb ] || [ "$c" = helix-screen ]; then
-            echo "${p#/proc/}"
-            continue
-        fi
+        first_line "$p/comm" c
+        case "$c" in
+            helix-screen-fb|helix-screen) echo "${p#/proc/}"; continue ;;
+        esac
+        [ -n "$lock" ] || continue
         for f in "$p"/fd/*; do
-            case "$(readlink "$f" 2>/dev/null)" in
-                */helix-screen.lock|*/.helix-screen.lock) echo "${p#/proc/}"; break ;;
-            esac
+            [ "$f" -ef "$lock" ] && { echo "${p#/proc/}"; break; }
         done
     done
 }
@@ -254,9 +304,11 @@ if [ "$mode" = boot ]; then
 fi
 stop_stock
 stop_splash
+clear_display
 stop_helix      # e.g. one started by hand with helix_try.sh
 
 if [ "$mode" = boot ]; then
+    clear_crash_marker
     # in case Tina starts it again a little later
     ( end=$((SECONDS + WATCH_STOCK))
       while [ $SECONDS -lt $end ]; do

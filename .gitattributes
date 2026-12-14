@@ -1,0 +1,8 @@
+# Shell scripts run on the printer: always LF.
+*.sh text eol=lf
+# The USB sticks are checked byte for byte by the printer (md5.txt):
+# never convert line ends or anything else in them (these lines come last,
+# so they win over the one above).
+usb-sticks/info/** -text
+usb-sticks/backup/** -text
+usb-sticks/rescue/** -text

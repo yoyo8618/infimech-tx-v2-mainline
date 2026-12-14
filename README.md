@@ -93,6 +93,17 @@ HelixScreen (`helixscreen-pi32`, fbdev) works at 480x272. Tina's boot animation 
 
 `scripts/boot/helix_run.sh` starts HelixScreen in place of the stock screen and keeps it running. If HelixScreen fails 3 times in 5 minutes, it brings the stock screen back.
 
+The launcher is now **version 5**:
+- Version 4 starts HelixScreen about 27 s after power-on instead of about 50 s, and clears the stock screen's last picture.
+- Version 5 stops HelixScreen v1.1.x from starting in its "crash loop" safe mode after a few power-offs (see Known quirks).
+
+If you installed an earlier version with step 7, update it with [`steps/extras/launcher_update.sh`](steps/extras/launcher_update.sh). Running it without `apply` only checks:
+```
+rem PC, cmd, in the folder with launcher_update.sh
+ssh root@<PRINTER_IP> "chroot /server/tmp bash -s" < launcher_update.sh
+ssh root@<PRINTER_IP> "chroot /server/tmp bash -s -- apply" < launcher_update.sh > launcher_update.txt 2>&1
+```
+
 **Updating HelixScreen from Fluidd** (tested from v1.0.11 to v1.1.0). The chroot has no systemd, so the launcher does what HelixScreen's installer normally sets up:
 - `[update_manager helixscreen]` (`type: web`, in `config/infimech_moonraker.conf`).
 - Your HelixScreen files live in `printer_data/config/helixscreen/` and are linked into the install folder before every start. A Moonraker update deletes that folder, so this keeps them.
@@ -136,12 +147,25 @@ ssh root@<PRINTER_IP> "chroot /server/tmp bash -s" < camera.sh > camera_check.tx
 ssh root@<PRINTER_IP> "chroot /server/tmp bash -s -- apply" < camera.sh > camera.txt 2>&1
 ```
 
+## 10. USB sticks: info, backup, network rescue (optional, beta)
+
+The printer runs a script from a USB stick as root when the stick has a `zy3d_files` folder with a matching checksum. That's how vendor updates install. [`usb-sticks/`](usb-sticks/) uses the same hook for three sticks that work without the screen, the network or SSH:
+- **info:** writes a report about the printer to the stick;
+- **backup:** copies your settings to the stick;
+- **rescue:** sets Wi-Fi from a text file, starts SSH, puts back the launcher.
+
+None of them installs vendor files or restarts the printer. See [`usb-sticks/README.md`](usb-sticks/README.md) for how to use them, and [`docs/usb-hook.md`](docs/usb-hook.md) for how the hook and its checksum work. So far they're tested on one TX V2.
+
 ---
 
 ## Known quirks
 - Debian 11 on this kernel: `ls -l` fails with "Invalid argument" (statx). Debian 12 with the rebuilt glibc doesn't have this problem.
 - "MCU 'rpi' configured for 50Mhz but running at 49Mhz!" once, right after a firmware update. A Klipper restart cleared it.
 - Debian's glibc security updates don't arrive while glibc is pinned. Each one needs a rebuild with the same edits.
+- **HelixScreen "safe mode" after a power-on.**
+  - Cause: the printer's clock reads 1970 until it gets the time from the network, because its RTC doesn't keep time while the power is off. A power-off isn't a clean exit. HelixScreen v1.1.x counts its own start times, and with this clock the start times of earlier power-ons look recent, so after a few power-offs it decides it's in a crash loop. Nothing actually crashed.
+  - Fix: launcher version 5 (section 7) deletes HelixScreen's start-time file at every power-on.
+- **Vendor update sticks left in the printer.** The printer reruns the USB hook at every power-on. The S1 packages are marked `update`, so they probably install again each time (not tested). Remove vendor sticks after use.
 
 ## What's in this repository
 - `REFERENCE.md`: hardware and system findings (GPIOs, I2C, bed sensor protocol, boot chain, pitfalls)
@@ -156,7 +180,9 @@ ssh root@<PRINTER_IP> "chroot /server/tmp bash -s -- apply" < camera.sh > camera
   - `glibc_tx_edit.py`, `pc_glibc.sh`: build the glibc yourself
   - `supervisorctl`: service control for Moonraker
   - `boot/`: `run.sh`, the restart loop, start scripts, the HelixScreen launcher (steps 4, 6, 7)
-- `steps/extras/`: `netblock.sh` (step 2, the printer-side block), `camera.sh` (section 9)
+- `steps/extras/`: `netblock.sh` (step 2, the printer-side block), `camera.sh` (section 9), `launcher_update.sh` (section 7)
+- `usb-sticks/`: the info, backup and network rescue sticks, plus their build and check tools (section 10)
+- `docs/usb-hook.md`: how Tina's USB update hook and its checksum work
 - `tools/`: `tx_survey.sh` and `tx_followup.sh`, read-only reports for the Feedback section below
 - `steps/`: **scripts for steps 3–7**, one per step, each with a `--check` mode and a way back. Start with [`steps/README.md`](steps/README.md). They're consolidated from the step-by-step packages that ran on my printer, and so far tested in simulation only. Testers wanted.
 

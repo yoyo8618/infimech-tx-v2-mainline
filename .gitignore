@@ -1,1 +1,14 @@
 __pycache__/
+# Not published: the S1 reference comes from the S1 owner's printer (only
+# with his OK). The installer doesn't need it; the tests fall back to the TX
+# reference.
+steps/files/vendor_expected/expected_printer_config-s1-*.txt
+steps/files/vendor_expected/expected_printer_main.txt
+# Binaries go to the GitHub release, not into git
+firmware/*.bin
+firmware/*.bin.md5
+firmware/*.dict
+glibc/*.deb
+installer/image/
+*.tar
+*.tar.gz

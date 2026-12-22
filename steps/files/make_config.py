@@ -31,6 +31,9 @@
 # calibration), z_offset, bed PID and (if set there) extruder PID from
 # printer.cfg, the nozzle wipe depths.
 #
+# With --stock it writes the known-good stock config instead and reads
+# nothing from --old (see build_stock below; the installer uses this).
+#
 # Exit codes: 0 built, 2 refused (nothing built), 1 unexpected error.
 import argparse
 import difflib
@@ -45,6 +48,9 @@ VENDOR_VERSIONS = {
     '#OCTO-v1.0.18-20241213': 'expected_printer_config-v1.0.18.txt',
     '#OCTO-v1.0.17-20240925': 'expected_printer_config-v1.0.17.txt',
     '#OCTO-v1.0.15-20240904': 'expected_printer_config-v1.0.15.txt',
+    # Flying Bear S1. Its 1.0.26 update keeps this first line and only adds
+    # [include power_loss_recovery.cfg] (handled below).
+    '#OCTO-v1.0.24-20250702': 'expected_printer_config-s1-v1.0.24.txt',
 }
 TEMPLATE_VERSION = '#OCTO-v1.0.20-20250430'
 MARKER = '#*# <---------------------- SAVE_CONFIG ---------------------->'
@@ -105,8 +111,15 @@ def normalize_printer_config(lines, found):
     out = list(lines)
     serials, gains, wipe1, wipe2, savevars = [], [], [], [], []
     rot = {'stepper_x': [], 'stepper_y': []}
+    plr = []
     for i, sec in section_of(lines):
         l = lines[i]
+        # S1 vendor update 1.0.26: power-loss recovery (a vendor Klipper
+        # extra, not carried over)
+        if re.match(r'^\[include\s+power_loss_recovery\.cfg\]\s*$', l, re.I):
+            plr.append(i)
+            out[i] = ''
+            continue
         if sec in rot:
             m = re.match(r'^rotation_distance\s*[:=]\s*([0-9.]+)\s*$', l)
             if m:
@@ -156,6 +169,7 @@ def normalize_printer_config(lines, found):
                 found['save_config_macro'] = ('stock', 'skip-during-print')[n]
                 out[s:s + len(body)] = ['@SAVE_CONFIG_MACRO@']
                 break
+    found['power_loss'] = bool(plr)
     found.update(serials=serials, gains=gains, wipe1=wipe1, wipe2=wipe2,
                  savevars=savevars, rot_x=rot['stepper_x'],
                  rot_y=rot['stepper_y'])
@@ -364,6 +378,9 @@ def build(args):
         raise Refused("printer_config.cfg starts with %r; known vendor versions: %s"
                       % (version, ', '.join(sorted(VENDOR_VERSIONS))))
     pc = normalize_printer_config(pc_lines, found)
+    if not os.path.isfile(os.path.join(tpl, VENDOR_VERSIONS[version])):
+        raise Refused("no reference for %s in this package (%s)"
+                      % (version, VENDOR_VERSIONS[version]))
     compare('printer_config.cfg', pc,
             os.path.join(tpl, VENDOR_VERSIONS[version]), diff_path,
             hardware_only)
@@ -521,6 +538,9 @@ def build(args):
     for have, want in newer:
         print("    yours: %s -> new: %s" % ('; '.join(have) or '(not set)',
                                           '; '.join(want) or '(not set)'))
+    if found.get('power_loss'):
+        print("power-loss recovery:   the vendor's (S1 update 1.0.26) is not carried over;"
+              " mainline Klipper has no such module")
     print("chamber sensor:        %s" % ('yours, carried over' if chamber else 'none'))
     print("X/Y rotation_distance: %s / %s (kept)" % (rot['@ROT_X@'], rot['@ROT_Y@']))
     print("MCU serial:            %s (step 4 sets the new one)" % (serial,))
@@ -537,13 +557,79 @@ def build(args):
     print("new files:             %s" % (' '.join(sorted(rendered)),))
 
 
+# --stock: the known-good config, the same on every printer (the installer
+# uses this). Nothing is read from the old config; the owner makes his own
+# changes after the install. Values are the vendor's stock ones: printer.cfg
+# v1.0.1 (z_offset, bed and extruder PID, the same in the TX and S1 files).
+# X/Y rotation_distance 40, the vendor value (TX v1.0.17-1.0.20, S1 v1.0.24;
+# 39.971 on the author's TX was his own edit). No chamber sensor, no
+# SAVE_CONFIG block.
+STOCK_VALUES = {
+    '@MCU_SERIAL@': '/dev/serial/by-id/usb-Klipper_stm32f072xb_mainboard-if00',
+    '@WIPE1@': '-0.15', '@WIPE2@': '-0.2',
+    '@ZOFFSET@': '-0.02',
+    '@BED_KP@': '66.771', '@BED_KI@': '0.814', '@BED_KD@': '1369.644',
+    '@EXTRUDER_PID@': ('\n[extruder]\ncontrol: pid\npid_Kp: 37.626\n'
+                       'pid_Ki: 5.972\npid_Kd: 59.261\n'),
+    '@ROT_X@': '40', '@ROT_Y@': '40',
+    '@CHAMBER@': '',
+}
+STOCK_INIT_CFG = '[led LED0]\ninitial_WHITE: 0\n'
+# links to the files the Debian 12 image brings (Fluidd and timelapse macros)
+STOCK_LINKS = {'fluidd.cfg': 'fluidd-config/client.cfg',
+               'timelapse.cfg': 'moonraker-timelapse/klipper_macro/timelapse.cfg'}
+
+
+def build_stock(args):
+    home = args.home.rstrip('/')
+    tpl, out = args.templates, args.out
+    if os.path.exists(out):
+        raise Refused("%s already exists" % (out,))
+    values = dict(STOCK_VALUES, **{'@H@': home})
+    rendered = {}
+    for f in CLEAN_FILES + ['printer.cfg']:
+        path = os.path.join(tpl, f)
+        if not os.path.isfile(path):
+            raise Refused("template %s is missing" % (f,))
+        with open(path) as fh:
+            text = fh.read()
+        for k, v in values.items():
+            text = text.replace(k, v)
+        left = re.findall(r'@[A-Z0-9_]+@', text)
+        if left:
+            raise Refused("template %s: unfilled %s" % (f, left))
+        rendered[f] = text
+    for f in OPTIONAL:
+        rendered['printer.cfg'] = rendered['printer.cfg'].replace(
+            '[include %s]\n' % f, '')
+    rendered['init.cfg'] = STOCK_INIT_CFG
+    os.makedirs(out)
+    for f, text in rendered.items():
+        with open(os.path.join(out, f), 'w') as fh:
+            fh.write(text)
+        os.chmod(os.path.join(out, f), 0o644)
+    for name, target in STOCK_LINKS.items():
+        os.symlink(os.path.join(home, target), os.path.join(out, name))
+    print("config:                the stock config (the same on every printer)")
+    print("z_offset:              %s (vendor value; calibrate after the install)"
+          % values['@ZOFFSET@'])
+    print("bed PID:               %s %s %s (vendor values)" % (
+        values['@BED_KP@'], values['@BED_KI@'], values['@BED_KD@']))
+    print("extruder PID:          37.626 5.972 59.261 (vendor values)")
+    print("X/Y rotation_distance: %s" % values['@ROT_X@'])
+    print("MCU serial:            stock name (the installer sets the new one)")
+    print("files:                 %s" % ' '.join(sorted(rendered) + sorted(STOCK_LINKS)))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--home', required=True)
-    ap.add_argument('--old', required=True)
+    ap.add_argument('--old')
     ap.add_argument('--templates', required=True)
     ap.add_argument('--out', required=True)
-    ap.add_argument('--diff', required=True)
+    ap.add_argument('--diff')
+    ap.add_argument('--stock', action='store_true',
+                    help='write the known-good stock config; --old is not read')
     ap.add_argument('--make-expected', action='store_true',
                     help='write expected_*.txt from --old (package build only)')
     args = ap.parse_args()
@@ -556,8 +642,10 @@ def main():
                 f.write('\n'.join(lines) + '\n')
         print(found)
         return 0
+    if not args.stock and not (args.old and args.diff):
+        ap.error('--old and --diff are needed without --stock')
     try:
-        build(args)
+        build_stock(args) if args.stock else build(args)
     except Refused as e:
         print("NOT BUILT: %s" % (e,))
         if os.path.isdir(args.out) and not os.listdir(args.out):

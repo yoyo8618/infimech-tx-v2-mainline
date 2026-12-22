@@ -1,10 +1,10 @@
 #!/bin/bash
 # PC: install the ready-built glibc for the TX vendor kernel (GitHub release
-# v0.14.0-1: libc6, libc6-dev, libc-bin, libc-dev-bin, libc-devtools,
-# version 2.36-9+deb12u14+tx1) into /srv/tx/deb12 - instead of building it
+# v0.14.0-2: libc6, libc6-dev, libc-bin, libc-dev-bin, libc-devtools,
+# version 2.36-9+deb12u15+tx1) into /srv/tx/deb12 - instead of building it
 # with pc_glibc.sh (about 20 minutes or more). Same result: installed, pinned,
 # checked with the emulator's syscall trace.
-# Only for a Debian 12 copy whose glibc is exactly 2.36-9+deb12u14; for any
+# Only for a Debian 12 copy whose glibc is exactly 2.36-9+deb12u15; for any
 # other version build it yourself with pc_glibc.sh.
 #
 #   put the five .deb files and SHA256SUMS from the release in one folder, then
@@ -14,7 +14,7 @@ W=/srv/tx
 T=$W/deb12
 D=${1:-}
 PKGS="libc6 libc6-dev libc-bin libc-dev-bin libc-devtools"
-WANT=2.36-9+deb12u14
+WANT=2.36-9+deb12u15
 SUFFIX=+tx1
 export DEBIAN_FRONTEND=noninteractive LC_ALL=C LANG=C
 ts() { date '+%H:%M:%S'; }

@@ -107,6 +107,19 @@ ssh root@<PRINTER_IP> "chroot /server/tmp bash /home/gem/infimech/firmware/fw_up
 ```
 The `.dict` file lets it check your config offline against the STM32 firmware before it changes anything. `--host-only` leaves the STM32 alone (it already has v0.14.0 from step 4). The update runs on the printer even if the SSH window closes; its log is `/home/gem/infimech/firmware/fw_update.log`.
 
+**Later: Debian's glibc security updates.** The pin keeps Debian's own glibc out, so each glibc security update needs a rebuild with the same three edits. On the PC (Ubuntu window), `pc_glibc_update.sh` builds the newest bookworm glibc in a fresh build area (20 minutes to 2 hours, depending on the PC) and checks it under the emulator:
+```
+sudo bash ~/fw/steps/5_debian12/pc_glibc_update.sh 2>&1 | tee ~/fw/glibc_update_build.log
+cp -r /srv/tx/glibc-<version>+tx1 ~/fw/
+```
+Then on the printer, with [`extras/glibc_update.sh`](extras/glibc_update.sh) (cmd, in the folder that holds the new `glibc-<version>+tx1` folder; `check` changes nothing, `apply` refuses during a print and keeps the old packages for `undo`):
+```
+tar -cf - glibc-<version>+tx1 | ssh root@<PRINTER_IP> "tar -xf - -C /server/tmp/home/gem/infimech"
+ssh root@<PRINTER_IP> "chroot /server/tmp bash -s -- check /home/gem/infimech/glibc-<version>+tx1" < glibc_update.sh > glibc_check.txt 2>&1
+ssh root@<PRINTER_IP> "chroot /server/tmp bash -s -- apply /home/gem/infimech/glibc-<version>+tx1" < glibc_update.sh > glibc_update.txt 2>&1
+```
+Power-cycle the printer afterwards. The ready-built `2.36-9+deb12u15+tx1` is in release `v0.14.0-2`, so you can skip the PC build for that version.
+
 ## Step 7 – HelixScreen (in the chroot)
 ```
 ssh root@<PRINTER_IP> "chroot /server/tmp bash /home/gem/infimech/steps/7_screen.sh --check"

@@ -1,6 +1,6 @@
 # Infimech TX V2 → mainline Klipper, Debian 12, updates from Fluidd
 
-**Status:** working on one printer (mine) since Nov 2026, with prints running normally. This describes what was done. The scripts for each step are in [`steps/`](steps/README.md); it's not a one-click installer. **Feedback wanted**: open an Issue.
+**Status:** working on one printer (mine) since Nov 2026, with prints running normally. This describes what was done. The scripts for each step are in [`steps/`](steps/README.md). A one-step installer with a prebuilt Debian 12 image is in **pre-release**: see [The installer](#the-installer-pre-release-testers-wanted) below. **Feedback wanted**: open an Issue.
 
 > **How this was made:** the scripts, add-on modules and config changes were written with an AI assistant (Claude). I ran and checked every step on my own TX V2. Read the scripts before you run them, run the `--check` modes first, and **make the backup in step 1**.
 
@@ -18,6 +18,43 @@
 **You need:** root SSH to the printer, a Windows PC with WSL (Ubuntu 24.04), and patience. Use **cmd, not PowerShell**, for `ssh ... < file` and `> file`. **Power-cycle with the button, never `reboot`**: a soft reboot can leave the board black.
 
 ---
+
+## The installer (pre-release, testers wanted)
+
+[`installer/`](installer/) does steps 3–7 in one go, without a PC build: it unpacks a prebuilt Debian 12 image next to the stock system, writes the stock config, flashes the STM32, blocks vendor updates and switches over at the next power-on. It's for a **stock** Infimech TX V2, or a Flying Bear S1 (new revision, the same mainboard). Everything runs on the printer over SSH; on the PC you only need `ssh` and `tar` (cmd on Windows 10/11).
+
+**Read [`installer/PREREQUISITES.md`](installer/PREREQUISITES.md) first.** In short:
+- 3,000 MB free on `/server`, the printer idle, no USB stick in it, stable power.
+- The install writes the **stock config** with the vendor's values. Your own changes and calibration aren't carried over: calibrate after the install. Your old config stays in `printer_data/config_stock`.
+- If your vendor config isn't a stock one (`check` shows a WARN for `vendor-config`), the printer may have changed parts the stock config doesn't fit. Install only at your own risk.
+- Nothing of the old system is deleted. The installer reads out and keeps the stock STM32 firmware before it flashes, and `install.sh rollback` puts the old system and that firmware back. It doesn't touch Tina's partitions. Step 1's backup is still a good idea.
+
+**Download** `installer-full-0.1-dev12.tar` from release [`v0.14.0-2`](https://github.com/yoyo8618/infimech-tx-v2-mainline/releases) (755 MB; it includes the image). In cmd, in the folder you downloaded it to:
+```
+certutil -hashfile installer-full-0.1-dev12.tar MD5
+tar -xf installer-full-0.1-dev12.tar
+tar -cf - installer | ssh root@<PRINTER_IP> "mkdir -p /server/infimech && tar -xf - -C /server/infimech"
+ssh root@<PRINTER_IP> "sh /server/infimech/installer/install.sh check" > check.txt 2>&1
+```
+The MD5 must match the release notes. Fix every FAIL line in `check.txt`, then:
+```
+ssh root@<PRINTER_IP> "sh /server/infimech/installer/install.sh install" > install.txt 2>&1
+```
+When it says SWITCHED, power-cycle with the button, wait a few minutes, then:
+```
+ssh root@<PRINTER_IP> "sh /server/infimech/installer/install.sh verify" > verify.txt 2>&1
+```
+Please attach `check.txt`, `install.txt` and `verify.txt` to an Issue, whether it worked or not. The installer masks the MCU chip ID and IP addresses where it prints them; look the files over before you post them.
+
+**Tested on**
+
+| Printer | What ran | Version | Result |
+|---|---|---|---|
+| Flying Bear S1, spare mainboard on the bench (only the screen connected, `BENCH=1`) | `check`, `install`, `verify`, `rollback`, a second install, `newimage`; USB camera on Ethernet | 0.1-dev3 to dev10, image `infimech-deb12-20261130` | all passed, after the fixes in those versions |
+| Infimech TX V2 (the author's) | `check` only | 0.1-dev (2026-11-29) | READY. This printer was converted with the manual steps; it runs the same Klipper, glibc and HelixScreen versions as the image |
+| none yet | — | 0.1-dev12, image `infimech-deb12-20261222` (this release) | **not run on a printer yet**; passes the simulation tests (`installer/tests/`) and the image tests (`image/test_image.sh`) |
+
+What's in the image `infimech-deb12-20261222`: Debian 12.15, glibc `2.36-9+deb12u15+tx1`, Klipper v0.14.0 (with the host MCU), Moonraker v0.11.0, Fluidd v1.39.0, HelixScreen v1.1.3, µStreamer for a USB camera. It's built from scratch with [`image/build_image.sh`](image/build_image.sh) and checked with `image/test_image.sh`, so you can rebuild it yourself.
 
 ## 1. Back up everything first
 
@@ -161,10 +198,12 @@ None of them installs vendor files or restarts the printer. See [`usb-sticks/REA
 ## Known quirks
 - Debian 11 on this kernel: `ls -l` fails with "Invalid argument" (statx). Debian 12 with the rebuilt glibc doesn't have this problem.
 - "MCU 'rpi' configured for 50Mhz but running at 49Mhz!" once, right after a firmware update. A Klipper restart cleared it.
-- Debian's glibc security updates don't arrive while glibc is pinned. Each one needs a rebuild with the same edits.
+- Debian's glibc security updates don't arrive while glibc is pinned. Each one needs a rebuild with the same edits: [`steps/5_debian12/pc_glibc_update.sh`](steps/5_debian12/pc_glibc_update.sh) builds it on the PC, and [`steps/extras/glibc_update.sh`](steps/extras/glibc_update.sh) installs it on the printer (see [`glibc/`](glibc/README.md)).
 - **HelixScreen "safe mode" after a power-on.**
   - Cause: the printer's clock reads 1970 until it gets the time from the network, because its RTC doesn't keep time while the power is off. A power-off isn't a clean exit. HelixScreen v1.1.x counts its own start times, and with this clock the start times of earlier power-ons look recent, so after a few power-offs it decides it's in a crash loop. Nothing actually crashed.
   - Fix: launcher version 5 (section 7) deletes HelixScreen's start-time file at every power-on.
+- **HelixScreen Wi-Fi: a network picked from the list never connects.** Tina's `wpa_supplicant` wraps every scanned network name in `|`, so HelixScreen saves `|name|`, and restores it at every start. Workaround: **Add Hidden Network** and type the name.
+- **USB camera stops sending.** Once, a Logitech C270 stopped answering on USB. Resetting its USB port from Tina brought it back. Find the camera's port with `grep . /sys/bus/usb/devices/*/product` (on the author's TX the camera was `1-1.4` and the motor board `1-1.2`; never reset the motor board's port), then: `echo 1-1.4 > /sys/bus/usb/drivers/usb/unbind; sleep 3; echo 1-1.4 > /sys/bus/usb/drivers/usb/bind`. The cause is unknown.
 - **Vendor update sticks left in the printer.** The printer reruns the USB hook at every power-on. The S1 packages are marked `update`, so they probably install again each time (not tested). Remove vendor sticks after use.
 
 ## What's in this repository
@@ -174,13 +213,16 @@ None of them installs vendor files or restarts the printer. See [`usb-sticks/REA
 - `firmware/`, `glibc/`: notes and checksums. **The binaries are under [Releases](https://github.com/yoyo8618/infimech-tx-v2-mainline/releases)**:
   - the STM32 firmware for Klipper v0.14.0
   - the rebuilt glibc packages for Debian 12
+  - the installer with its Debian 12 image (release `v0.14.0-2`)
 - `scripts/`:
   - `backup.bat`: step 1
   - `fw_build.sh`, `fw_update.sh`, `stm32f072-mainboard.config`: step 8
   - `glibc_tx_edit.py`, `pc_glibc.sh`: build the glibc yourself
   - `supervisorctl`: service control for Moonraker
   - `boot/`: `run.sh`, the restart loop, start scripts, the HelixScreen launcher (steps 4, 6, 7)
-- `steps/extras/`: `netblock.sh` (step 2, the printer-side block), `camera.sh` (section 9), `launcher_update.sh` (section 7)
+- `steps/extras/`: `netblock.sh` (step 2, the printer-side block), `camera.sh` (section 9), `launcher_update.sh` (section 7), `glibc_update.sh` (glibc security updates on the printer)
+- `installer/`: the one-step installer (pre-release), its prerequisites, design notes and simulation tests
+- `image/`: builds and tests the prebuilt Debian 12 image the installer unpacks (PC, WSL)
 - `usb-sticks/`: the info, backup and network rescue sticks, plus their build and check tools (section 10)
 - `docs/usb-hook.md`: how Tina's USB update hook and its checksum work
 - `tools/`: `tx_survey.sh` and `tx_followup.sh`, read-only reports for the Feedback section below
@@ -193,5 +235,6 @@ License: GPLv3 (see `LICENSE`). The STM32 firmware is built from unmodified Klip
 - **Please run [`tools/tx_survey.sh`](tools/tx_survey.sh)** and attach its output to an Issue. It's read-only, takes about a minute, and masks IP and MAC addresses, the MCU chip ID and serial numbers. It shows whether your printer runs the same Tina, kernel and boot chain as the author's, which decides whether a prebuilt Debian 12 image and a one-step installer can work for everyone. Run it in cmd: `ssh root@<PRINTER_IP> "sh -s" < tx_survey.sh > tx_survey.txt 2>&1`
 - If asked in your Issue, also run [`tools/tx_followup.sh`](tools/tx_followup.sh) (read-only; kernel calls, kernel modules, vendor boot scripts, the vendor config with IDs masked): `ssh root@<PRINTER_IP> "sh -s" < tx_followup.sh > tx_followup.txt 2>&1`
 - Does your kernel also report `4.9.191`?
+- Did you try the installer? Please attach `check.txt`, `install.txt` and `verify.txt`, whether it worked or not.
 - Did a step script stop you, or do something you didn't expect? Please attach its `--check` output, or for step 3, `step3-config.diff`.
 - Did you do only part of it (for example Klipper and HelixScreen, without Debian 12)? Did that work?
